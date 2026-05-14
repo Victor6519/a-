@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>A股量化回测系统 v3.0</title>
+<script src="https://cdn.bootcdn.net/ajax/libs/echarts/5.5.0/echarts.min.js"></script>
+<style>
+:root {
+  --bg: #0a0e1a; --bg2: #111827; --bg3: #1a2236; --border: #1e2d45;
+  --text: #e2e8f0; --dim: #64748b; --accent: #00d4ff; --accent2: #f59e0b;
+  --accent3: #10b981; --red: #ef4444; --green: #22c55e; --purple: #8b5cf6;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: var(--bg); color: var(--text); font: 13px/1.5 "Microsoft YaHei","PingFang SC",sans-serif; overflow: hidden; height: 100vh; display: flex; flex-direction: column; }
+
+/* ── 顶栏 ── */
+.topbar {
+  display: flex; align-items: center; gap: 8px; padding: 6px 12px;
+  background: var(--bg2); border-bottom: 1px solid var(--border); flex-shrink: 0;
+}
+.topbar label { color: var(--dim); font-size: 12px; white-space: nowrap; }
+.topbar input, .topbar select, .topbar button {
+  background: var(--bg3); color: var(--text); border: 1px solid var(--border);
+  border-radius: 4px; padding: 4px 8px; font-size: 12px; outline: none;
+}
+.topbar input:focus, .topbar select:focus { border-color: var(--accent); }
+.topbar input { width: 90px; }
+.topbar select { width: 140px; cursor: pointer; }
+.topbar button {
+  background: var(--accent2); color: #000; border: none; font-weight: bold;
+  cursor: pointer; padding: 4px 16px;
+}
+.topbar button:hover { opacity: 0.85; }
+.topbar button.loading { background: var(--dim); pointer-events: none; }
+.topbar .sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; }
+.topbar .status { color: var(--dim); font-size: 11px; margin-left: auto; }
+
+/* ── 主体 ── */
+.main { display: flex; flex: 1; overflow: hidden; }
+
+/* 左侧图表 */
+.charts { flex: 1; display: flex; flex-direction: column; overflow: hidden; padding: 4px; gap: 2px; }
+.chart-panel { background: var(--bg2); border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+.chart-panel.hidden { display: none; }
+
+/* 右侧面板 */
+.sidebar { width: 320px; display: flex; flex-direction: column; padding: 6px; gap: 6px; overflow-y: auto; flex-shrink: 0; }
+.card { background: var(--bg2); border: 1px solid var(--border); border-radius: 4px; padding: 10px; }
+.card h3 { color: var(--accent); font-size: 13px; margin-bottom: 6px; }
+
+/* 指标表 */
+.metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 12px; }
+.metrics .lbl { color: var(--dim); font-size: 11px; }
+.metrics .val { font-size: 12px; font-weight: bold; text-align: right; }
+.val.up { color: var(--green); } .val.dn { color: var(--red); }
+.val.ac { color: var(--accent); } .val.a2 { color: var(--accent2); }
+.val.pu { color: var(--purple); }
+
+/* 控件组 */
+.ctrl-group { margin-bottom: 6px; }
+.ctrl-group label { display: flex; align-items: center; gap: 4px; color: var(--dim); font-size: 11px; cursor: pointer; margin: 2px 0; }
+.ctrl-group input[type="checkbox"] { accent-color: var(--accent); }
+.ctrl-group input[type="radio"] { accent-color: var(--accent); margin-right: 2px; }
+</style>
+</head>
+<body>
+
+<!-- ═══ 顶栏 ═══ -->
+<div class="topbar">
+  <label>股票</label>
+  <div style="position:relative">
+    <input id="inp-symbol" value="000001" placeholder="代码或名称..." autocomplete="off"
+           style="width:160px" oninput="searchStock()" onfocus="searchStock()">
+    <div id="search-dropdown" style="display:none;position:absolute;top:100%;left:0;width:260px;
+      max-height:260px;overflow-y:auto;background:var(--bg3);border:1px solid var(--accent);
+      border-radius:4px;z-index:999;font-size:12px"></div>
+  </div>
+  <label>起始</label>
+  <input id="inp-start" value="2020-01-01" placeholder="2020-01-01" style="width:100px">
+  <label>结束</label>
+  <input id="inp-end" value="今天" placeholder="今天或2026-05-13">
+  <label>资金</label>
+  <input id="inp-cash" value="100万" placeholder="100万" style="width:80px">
+  <span class="sep"></span>
+  <label>策略</label>
+  <select id="sel-strategy">
+    {% for s in strategies %}
+    <option value="{{ s }}" {% if s == default_strategy %}selected{% endif %}>{{ s }}</option>
+    {% endfor %}
+  </select>
+  <label style="color:var(--accent3);font-weight:bold;margin-left:4px">
+    <input type="checkbox" id="chk-markers" checked onchange="renderKline()"> 买卖点
+  </label>
+  <button id="btn-run" onclick="runBacktest()">运行回测</button>
+  <span class="status" id="status-bar">就绪</span>
+</div>
+
+<!-- ═══ 主体 ═══ -->
+<div class="main">
+
+  <!-- 左侧图表 -->
+  <div class="charts" id="charts-left">
+    <div class="chart-panel" id="panel-kline" style="flex:4"></div>
+    <div class="chart-panel" id="panel-volume" style="flex:1.2"></div>
+    <div class="chart-panel" id="panel-indicator" style="flex:1.2"></div>
+    <div class="chart-panel" id="panel-nav" style="flex:1.8"></div>
+  </div>
+
+  <!-- 右侧面板 -->
+  <div class="sidebar">
+    <!-- 图表显示选择 -->
+    <div class="card ctrl-group">
+      <h3>显示图表</h3>
+      <label><input type="checkbox" checked onchange="toggleChart('kline',this)">K线图</label>
+      <label><input type="checkbox" checked onchange="toggleChart('volume',this)">成交量</label>
+      <label><input type="checkbox" checked onchange="toggleChart('indicator',this)">副图指标</label>
+      <label><input type="checkbox" checked onchange="toggleChart('nav',this)">净值曲线</label>
+    </div>
+
+    <!-- 副图指标选择 -->
+    <div class="card ctrl-group">
+      <h3>副图指标</h3>
+      <label><input type="radio" name="ind" value="MACD" checked onchange="switchIndicator()">MACD</label>
+      <label><input type="radio" name="ind" value="RSI" onchange="switchIndicator()">RSI</label>
+      <label><input type="radio" name="ind" value="KDJ" onchange="switchIndicator()">KDJ</label>
+      <label><input type="radio" name="ind" value="布林带%" onchange="switchIndicator()">布林带 %B</label>
+    </div>
+
+    <!-- 回测结果 -->
+    <div class="card" id="metrics-card">
+      <h3>回测结果</h3>
+      <div class="metrics" id="metrics-table">
+        <span class="lbl">期末资金</span><span class="val ac">--</span>
+        <span class="lbl">总收益</span><span class="val">--</span>
+        <span class="lbl">年化收益</span><span class="val">--</span>
+        <span class="lbl">夏普比率</span><span class="val a2">--</span>
+        <span class="lbl">最大回撤</span><span class="val dn">--</span>
+        <span class="lbl">SQN</span><span class="val pu">--</span>
+        <span class="lbl">交易次数</span><span class="val">--</span>
+        <span class="lbl">胜率</span><span class="val">--</span>
+        <span class="lbl">盈亏比</span><span class="val">--</span>
+      </div>
+    </div>
+
+    <!-- 月度收益 -->
+    <div class="card" style="flex:1; min-height:150px">
+      <h3>月度收益</h3>
+      <div id="chart-monthly" style="width:100%;height:calc(100% - 25px)"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ═══════════════════════════════════════
+// 全局状态
+// ═══════════════════════════════════════
+let rawData = null;
+let charts = {};
+let currentIndicator = 'MACD';
+
+// 配色
+const C = {
+  green: '#22c55e', red: '#ef4444', accent: '#00d4ff', accent2: '#f59e0b',
+  accent3: '#10b981', purple: '#8b5cf6', dim: '#64748b', text: '#e2e8f0',
+  bg2: '#111827', bg3: '#1a2236', border: '#1e2d45',
+};
+
+// ═══════════════════════════════════════
+// 初始化所有图表实例
+// ═══════════════════════════════════════
+function initCharts() {
+  ['kline','volume','indicator','nav','monthly'].forEach(id => {
+    let dom = document.getElementById('chart-' + id);
+    if (!dom) {
+      // monthly 不在 panel 下，在 sidebar 里
+      dom = document.getElementById('chart-monthly');
+      if (!dom) return;
+    }
+    if (charts[id]) charts[id].dispose();
+  });
+
+  ['kline','volume','indicator','nav'].forEach(id => {
+    let dom = document.getElementById('chart-' + id);
+    if (!dom) dom = document.getElementById('panel-' + id);
+    if (dom) {
+      // 为 chart 元素创建子 div
+      let inner = dom.querySelector('.echart-inner');
+      if (!inner) {
+        inner = document.createElement('div');
+        inner.className = 'echart-inner';
+        inner.style.width = '100%';
+        inner.style.height = '100%';
+        dom.appendChild(inner);
+      }
+      charts[id] = echarts.init(inner, null, { renderer: 'canvas' });
+    }
+  });
+
+  // monthly chart
+  let mDom = document.getElementById('chart-monthly');
+  if (mDom) {
+    charts['monthly'] = echarts.init(mDom, null, { renderer: 'canvas' });
+  }
+
+  // 连接左侧图表的 dataZoom 和 tooltip
+  let leftCharts = ['kline','volume','indicator','nav'].map(id => charts[id]).filter(Boolean);
+  if (leftCharts.length > 1) echarts.connect(leftCharts);
+}
+
+// ═══════════════════════════════════════
+// ECharts 基础配置
+// ═══════════════════════════════════════
+function baseGrid(top=30,bottom=25) {
+  return { left: '8%', right: '2%', top, bottom,
+    borderColor: C.border, backgroundColor: C.bg2 };
+}
+
+function baseXAxis(dates) {
+  return { type: 'category', data: dates, axisLine: { lineStyle: { color: C.border } },
+    axisLabel: { color: C.dim, fontSize: 10, rotate: 30 }, axisTick: { show: false } };
+}
+
+function baseYAxis(name='') {
+  return { type: 'value', name, nameTextStyle: { color: C.dim, fontSize: 10 },
+    axisLabel: { color: C.dim, fontSize: 10 }, splitLine: { lineStyle: { color: C.border, type: 'dashed' } } };
+}
+
+// ═══════════════════════════════════════
+// 运行回测（带冷却）
+// ═══════════════════════════════════════
+let runCooldown = 0;
+let cooldownTimer = null;
+
+async function runBacktest() {
+  const btn = document.getElementById('btn-run');
+  const status = document.getElementById('status-bar');
+
+  // 冷却检查
+  if (runCooldown > 0) {
+    status.textContent = `请等待 ${runCooldown} 秒后再试`;
+    status.style.color = C.red;
+    return;
+  }
+
+  btn.textContent = '加载中...';
+  btn.classList.add('loading');
+  status.textContent = '获取数据中...';
+  status.style.color = C.dim;
+
+  const cashStr = document.getElementById('inp-cash').value.trim();
+  let cash = parseFloat(cashStr);
+  if (cashStr.endsWith('万')) cash = parseFloat(cashStr) * 10000;
+
+  const endStr = document.getElementById('inp-end').value.trim();
+  let endDate = endStr && endStr !== '今天' ? endStr : null;
+
+  try {
+    const resp = await fetch('/api/backtest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        symbol: document.getElementById('inp-symbol').value.trim(),
+        start_date: document.getElementById('inp-start').value.trim(),
+        end_date: endDate,
+        strategy: document.getElementById('sel-strategy').value,
+        init_cash: cash,
+      })
+    });
+    const json = await resp.json();
+    if (!json.success) {
+      status.textContent = json.error.replace(/\n/g, ' | ');
+      status.style.color = C.red;
+      // 如果后端返回了建议等待时间，启动冷却
+      if (json.retry_after > 0) {
+        startCooldown(json.retry_after);
+      }
+      throw new Error(json.error);
+    }
+    rawData = json;
+    status.textContent =
+      `${json.symbol} | ${document.getElementById('sel-strategy').value} | 数据就绪`;
+    status.style.color = C.accent3;
+    renderAll();
+    // 成功后也设置短冷却，防止快速切换
+    startCooldown(8);
+  } catch(e) {
+    if (status.style.color !== C.red) {
+      status.textContent = '请求失败: ' + e.message;
+      status.style.color = C.red;
+    }
+  } finally {
+    btn.textContent = '运行回测';
+    btn.classList.remove('loading');
+  }
+}
+
+function startCooldown(seconds) {
+  runCooldown = seconds;
+  const btn = document.getElementById('btn-run');
+  btn.textContent = `等待 ${seconds}s`;
+  btn.classList.add('loading');
+  if (cooldownTimer) clearInterval(cooldownTimer);
+  cooldownTimer = setInterval(() => {
+    runCooldown--;
+    if (runCooldown <= 0) {
+      clearInterval(cooldownTimer);
+      cooldownTimer = null;
+      btn.textContent = '运行回测';
+      btn.classList.remove('loading');
+      document.getElementById('status-bar').textContent = '就绪';
+      document.getElementById('status-bar').style.color = C.dim;
+    } else {
+      btn.textContent = `等待 ${runCooldown}s`;
+    }
+  }, 1000);
+}
+
+// ═══════════════════════════════════════
+// 渲染所有
+// ═══════════════════════════════════════
+function renderAll() {
+  if (!rawData) return;
+  renderKline();
+  renderVolume();
+  renderIndicator();
+  renderNav();
+  renderMonthly();
+  renderMetrics();
+  resizeCharts();
+}
+
+function renderKline() {
+  const c = charts['kline'];
+  if (!c || !rawData.kline) return;
+  const dates = rawData.kline.map(d => d[0]);
+  const showMarkers = document.getElementById('chk-markers')?.checked && rawData.markers;
+  const series = [
+    { name: 'K线', type: 'candlestick', data: rawData.kline.map(d => d.slice(1,5)),
+      itemStyle: { color: C.green, color0: C.red,
+        borderColor: C.green, borderColor0: C.red } },
+    ...[['ma5',C.accent],['ma20',C.accent2],['ma60',C.accent3]].map(([k,col]) => ({
+      name: k.toUpperCase(), type: 'line', data: rawData.indicators[k] || [],
+      smooth: true, symbol: 'none', lineStyle: { color: col, width: 1 }
+    }))
+  ];
+  if (showMarkers) {
+    const buys = rawData.markers.buys || [];
+    const sells = rawData.markers.sells || [];
+    if (buys.length || sells.length) {
+      series.push(
+        { name: '买入', type: 'scatter', data: buys,
+          symbol: 'arrow', symbolSize: 16, symbolRotate: 0,
+          itemStyle: { color: C.accent3 }, z: 99,
+          label: { show: true, position: 'bottom', formatter: 'B',
+            color: C.accent3, fontSize: 10, fontWeight: 'bold' } },
+        { name: '卖出', type: 'scatter', data: sells,
+          symbol: 'arrow', symbolSize: 16, symbolRotate: 180,
+          itemStyle: { color: C.red }, z: 99,
+          label: { show: true, position: 'top', formatter: 'S',
+            color: C.red, fontSize: 10, fontWeight: 'bold' } }
+      );
+    }
+  }
+  c.setOption({
+    tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+    grid: baseGrid(30, 20),
+    xAxis: baseXAxis(dates),
+    yAxis: baseYAxis('价格'),
+    dataZoom: [
+      { type: 'inside', xAxisIndex: 0 },
+      { type: 'slider', xAxisIndex: 0, height: 20, bottom: 0,
+        borderColor: C.border, backgroundColor: C.bg3,
+        fillerColor: 'rgba(0,212,255,0.1)' }
+    ],
+    series: series
+  });
+}
+
+function renderVolume() {
+  const c = charts['volume'];
+  if (!c || !rawData.kline) return;
+  const dates = rawData.kline.map(d => d[0]);
+  const volData = rawData.kline.map((d,i) => {
+    const [_, open, close] = d;
+    return { value: [dates[i], d[5], close >= open ? 1 : -1] };
+  });
+  const vrData = rawData.indicators['vr'] || [];
+  c.setOption({
+    tooltip: { trigger: 'axis' },
+    grid: baseGrid(8, 20),
+    xAxis: baseXAxis(dates),
+    yAxis: baseYAxis('成交量'),
+    dataZoom: [{ type: 'inside', xAxisIndex: 0 }],
+    series: [
+      { name: '成交量', type: 'bar', data: volData,
+        itemStyle: { color: params => params.value[2] >= 0 ? C.green : C.red } },
+      { name: '量比', type: 'line', yAxisIndex: 1, data: vrData,
+        symbol: 'none', lineStyle: { color: C.accent2, width: 0.8 } }
+    ],
+    ...(vrData.length ? { yAxis: [baseYAxis('量'), { type:'value', axisLabel:{color:C.dim}, splitLine:{show:false} }] } : {})
+  });
+}
+
+function renderIndicator() {
+  const c = charts['indicator'];
+  if (!c || !rawData) return;
+  const dates = rawData.kline.map(d => d[0]);
+  const ind = currentIndicator;
+  const idc = rawData.indicators;
+
+  let series = [], markLines = [], yAxis = baseYAxis();
+
+  if (ind === 'MACD' && idc.macd) {
+    yAxis = baseYAxis('MACD');
+    series = [
+      { name:'MACD', type:'line', data:idc.macd, symbol:'none', lineStyle:{color:C.accent,width:1.2} },
+      { name:'Signal', type:'line', data:idc.macd_signal, symbol:'none', lineStyle:{color:C.accent2,width:1} },
+      { name:'Hist', type:'bar', data:(idc.macd_hist||[]).map(d => ({
+        value: d, itemStyle: { color: d[1] >=0 ? C.green : C.red } })) }
+    ];
+    markLines = [{ yAxis: 0, lineStyle: { color: C.dim, type: 'dashed', width: 0.5 } }];
+  } else if (ind === 'RSI' && idc.rsi14) {
+    yAxis = { ...baseYAxis('RSI'), min: 0, max: 100 };
+    series = [
+      { name:'RSI14', type:'line', data:idc.rsi14, symbol:'none', lineStyle:{color:C.accent,width:1.2} },
+      { name:'RSI6', type:'line', data:idc.rsi6, symbol:'none', lineStyle:{color:C.accent2,width:0.8} }
+    ];
+    markLines = [
+      { yAxis: 70, lineStyle: { color: C.red, type: 'dashed', width: 0.7 } },
+      { yAxis: 30, lineStyle: { color: C.green, type: 'dashed', width: 0.7 } }
+    ];
+  } else if (ind === 'KDJ' && idc.K) {
+    series = [
+      { name:'K', type:'line', data:idc.K, symbol:'none', lineStyle:{color:C.accent,width:1.2} },
+      { name:'D', type:'line', data:idc.D, symbol:'none', lineStyle:{color:C.accent2,width:1.2} },
+      { name:'J', type:'line', data:idc.J, symbol:'none', lineStyle:{color:C.accent3,width:0.8} }
+    ];
+    markLines = [
+      { yAxis: 80, lineStyle: { color: C.red, type: 'dashed', width: 0.7 } },
+      { yAxis: 20, lineStyle: { color: C.green, type: 'dashed', width: 0.7 } }
+    ];
+  } else if (ind === '布林带%' && idc.bb_pct) {
+    yAxis = baseYAxis('%B');
+    series = [
+      { name:'%B', type:'line', data:(idc.bb_pct||[]).map(d => [d[0], d[1]*100]),
+        symbol:'none', lineStyle:{color:C.purple,width:1.2} }
+    ];
+    markLines = [
+      { yAxis: 100, lineStyle: { color: C.red, type: 'dashed', width: 0.7 } },
+      { yAxis: 0, lineStyle: { color: C.green, type: 'dashed', width: 0.7 } }
+    ];
+  }
+
+  if (markLines.length && series.length) {
+    series[0].markLine = { silent: true, symbol: 'none', data: markLines,
+      lineStyle: markLines[0].lineStyle };
+  }
+
+  c.setOption({
+    tooltip: { trigger: 'axis' },
+    grid: baseGrid(5, 20),
+    xAxis: baseXAxis(dates),
+    yAxis,
+    dataZoom: [{ type: 'inside', xAxisIndex: 0 }],
+    series,
+  });
+}
+
+function renderNav() {
+  const c = charts['nav'];
+  if (!c || !rawData.nav) return;
+  c.setOption({
+    tooltip: { trigger: 'axis' },
+    grid: baseGrid(10, 25),
+    xAxis: { ...baseXAxis(rawData.nav.dates), axisLabel: { color: C.dim, fontSize: 10 } },
+    yAxis: [baseYAxis('净值'), { type:'value', name:'回撤%', nameTextStyle:{color:C.red},
+      axisLabel:{color:C.red,fontSize:10}, splitLine:{show:false} }],
+    dataZoom: [{ type: 'inside' }],
+    series: [
+      { name:'净值', type:'line', data:rawData.nav.nav, symbol:'none',
+        lineStyle:{color:C.accent,width:1.5}, smooth:true },
+      { name:'回撤', type:'line', data:rawData.nav.dd, yAxisIndex:1, symbol:'none',
+        lineStyle:{color:C.red,width:0.5}, areaStyle:{color:'rgba(239,68,68,0.15)'} }
+    ]
+  });
+}
+
+function renderMonthly() {
+  const c = charts['monthly'];
+  if (!c || !rawData.nav) return;
+  const navDates = rawData.nav.nav.map(d => d[0]);
+  const navVals = rawData.nav.nav.map(d => d[1]);
+  // 按月分组
+  let monthly = {};
+  navDates.forEach((d,i) => {
+    let m = d.substring(0,7);
+    if (!monthly[m]) monthly[m] = { first: navVals[i], last: navVals[i] };
+    monthly[m].last = navVals[i];
+  });
+  let mKeys = Object.keys(monthly).sort();
+  let mData = mKeys.map(m => ({
+    value: ((monthly[m].last / monthly[m].first - 1) * 100).toFixed(1),
+    itemStyle: { color: monthly[m].last >= monthly[m].first ? C.green : C.red }
+  }));
+  c.setOption({
+    tooltip: { trigger: 'axis', valueFormatter: v => v+'%' },
+    grid: { left: '10%', right: '3%', top: 5, bottom: 20 },
+    xAxis: { type:'category', data: mKeys, axisLabel:{color:C.dim,fontSize:9,rotate:45},
+      axisLine:{lineStyle:{color:C.border}} },
+    yAxis: { type:'value', axisLabel:{color:C.dim,fontSize:9, formatter:'{value}%'},
+      splitLine:{lineStyle:{color:C.border,type:'dashed'}} },
+    series: [{ type:'bar', data:mData }]
+  });
+}
+
+function renderMetrics() {
+  if (!rawData || !rawData.summary) return;
+  const s = rawData.summary;
+  const total = s.total_ret || 0;
+  const annual = s.annual_ret || 0;
+  const winRate = s.win_rate || 0;
+  const pl = s.pl_ratio || 0;
+
+  const table = document.getElementById('metrics-table');
+  table.innerHTML = `
+    <span class="lbl">期末资金</span><span class="val ac">¥${(s.final_value||0).toLocaleString('zh-CN')}</span>
+    <span class="lbl">总收益</span><span class="val ${total>=0?'up':'dn'}">${total.toFixed(2)}%</span>
+    <span class="lbl">年化收益</span><span class="val ${annual>=0?'up':'dn'}">${annual.toFixed(2)}%</span>
+    <span class="lbl">夏普比率</span><span class="val a2">${(s.sharpe||0).toFixed(3)}</span>
+    <span class="lbl">最大回撤</span><span class="val dn">${(s.max_dd||0).toFixed(2)}%</span>
+    <span class="lbl">SQN</span><span class="val pu">${(s.sqn||0).toFixed(2)}</span>
+    <span class="lbl">交易次数</span><span class="val">${s.n_trades||0}</span>
+    <span class="lbl">胜率</span><span class="val ${winRate>=50?'up':'dn'}">${winRate.toFixed(1)}%</span>
+    <span class="lbl">盈亏比</span><span class="val ${pl>=1?'up':'dn'}">${pl.toFixed(2)}</span>
+  `;
+}
+
+// ═══════════════════════════════════════
+// 交互
+// ═══════════════════════════════════════
+function toggleChart(name, cb) {
+  const panel = document.getElementById('panel-' + name);
+  if (panel) {
+    panel.classList.toggle('hidden', !cb.checked);
+    setTimeout(resizeCharts, 100);
+  }
+}
+
+function switchIndicator() {
+  currentIndicator = document.querySelector('input[name="ind"]:checked')?.value || 'MACD';
+  if (rawData) renderIndicator();
+}
+
+function resizeCharts() {
+  Object.values(charts).forEach(c => { try { c.resize(); } catch(e) {} });
+}
+
+window.addEventListener('resize', resizeCharts);
+
+// ═══════════════════════════════════════
+// 启动
+// ═══════════════════════════════════════
+window.addEventListener('DOMContentLoaded', () => {
+  initCharts();
+  resizeCharts();
+});
+
+// ═══════════════════════════════════════
+// 股票搜索联想
+// ═══════════════════════════════════════
+let searchTimer = null;
+async function searchStock() {
+  clearTimeout(searchTimer);
+  const q = document.getElementById('inp-symbol').value.trim();
+  const dd = document.getElementById('search-dropdown');
+  if (!q || q.length < 1) {
+    dd.style.display = 'none';
+    return;
+  }
+  searchTimer = setTimeout(async () => {
+    try {
+      const resp = await fetch('/api/search?q=' + encodeURIComponent(q));
+      const results = await resp.json();
+      if (!results.length) { dd.style.display = 'none'; return; }
+      dd.innerHTML = results.map(r =>
+        `<div style="padding:5px 10px;cursor:pointer;border-bottom:1px solid var(--border);display:flex;justify-content:space-between"
+              onmousedown="event.preventDefault();selectStock('${r.code}','${r.name}')"
+              onmouseenter="this.style.background='var(--bg2)'"
+              onmouseleave="this.style.background=''">
+          <span style="color:var(--accent)">${r.code}</span>
+          <span>${r.name}</span>
+        </div>`
+      ).join('');
+      dd.style.display = 'block';
+    } catch(e) { dd.style.display = 'none'; }
+  }, 200);
+}
+
+function selectStock(code, name) {
+  document.getElementById('inp-symbol').value = code;
+  document.getElementById('search-dropdown').style.display = 'none';
+  document.getElementById('status-bar').textContent = `${name} (${code})`;
+  document.getElementById('status-bar').style.color = C.accent3;
+}
+
+// 点击其他地方关闭下拉
+document.addEventListener('click', e => {
+  const dd = document.getElementById('search-dropdown');
+  if (dd && !e.target.closest('#inp-symbol') && !e.target.closest('#search-dropdown')) {
+    dd.style.display = 'none';
+  }
+});
+
+// 回车触发运行（排除下拉可见时）
+document.addEventListener('keydown', e => {
+  const dd = document.getElementById('search-dropdown');
+  if (e.key === 'Enter' && document.activeElement?.tagName === 'INPUT' && dd.style.display === 'none') {
+    runBacktest();
+  }
+});
+</script>
+</body>
+</html>
